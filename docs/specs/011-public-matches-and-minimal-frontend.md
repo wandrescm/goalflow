@@ -1,7 +1,8 @@
 # Spec 011: Public match reads, published summaries and the minimal public frontend
 
-- **Status:** Draft v3.1 (2026-11-22, H19): v3 was frozen for Phase A; v3.1 only precises R-47 and extends T-25 (C-27, owner decision of 2026-11-22). v3 changes only C-25 and C-26 (approved by the owner) and the timeout double of T-20; no requirement changed. History: v1 built from the owner's decisions of 2026-11-20 (D1 to D4 and challenges R1 to R6, with predictions); v2 after the owner's review the same day: C-08 to C-12, C-16 and C-17 approved; C-19 changed (30-second client timeout); conflicts K-1 to K-4 resolved, with the approved amendments listed in §10.1 and **not executed** in this draft; findings A-01 to A-05 corrected (R-21, R-31, R-37, R-41, §4, C-05, C-12, C-19, C-20, C-26, T-08, T-13, T-18, T-20, §8.2, §10). C-25 was new and pending in v2. IDs of v1 are kept; C-25 and C-26 are new in v2.
-- **Date:** 2026-11-20
+- **Status:** **Implemented** (2026-12-29). PR 1 (API): PR #27, merge `bc98c9e`; it reached production with PR #28 (merge `b8189b0`, CI #80), because run #77 of `main` was red on Spec 010 T-12. PR 2 (frontend, Worker, CI): PR #29, merge `ef0b1c4`, CI run 52453007918 with its five jobs green; it waited for PR #30 (merge `358999b`, a dependency advisory, §9.1). Production checks of §8.2: steps 1 to 6 recorded by the owner (2026-11-21 and 2026-12-29); step 7 deferred by the owner's decision. The closing commit fills §8 and §9, corrects the "Must fail when" of T-06, registers T-06 (c) and T-28, and clarifies T-13 (a); no requirement changed.
+- **History:** Draft v3.1 (2026-11-22, H19): v3 was frozen for Phase A; v3.1 only precises R-47 and extends T-25 (C-27, owner decision of 2026-11-22). v3 changes only C-25 and C-26 (approved by the owner) and the timeout double of T-20; no requirement changed. History: v1 built from the owner's decisions of 2026-11-20 (D1 to D4 and challenges R1 to R6, with predictions); v2 after the owner's review the same day: C-08 to C-12, C-16 and C-17 approved; C-19 changed (30-second client timeout); conflicts K-1 to K-4 resolved, with the approved amendments listed in §10.1 and **not executed** in this draft; findings A-01 to A-05 corrected (R-21, R-31, R-37, R-41, §4, C-05, C-12, C-19, C-20, C-26, T-08, T-13, T-18, T-20, §8.2, §10). C-25 was new and pending in v2. IDs of v1 are kept; C-25 and C-26 are new in v2.
+- **Date:** 2026-11-20 (v1 to v3); 2026-11-22 (v3.1); 2026-12-29 (Implemented)
 - **Related:** Spec 008 (R-17, R-18, C-07: the only publication rule), Spec 007 (R-01, R-08, R-33, R-35), Spec 009 (R-11, R-26 to R-29, R-33, R-37; T-15 to T-17), Spec 010 (R-09 to R-16, C-10), Spec 006 (R-01, R-07, R-11, R-12, C-24, C-32), Spec 005 (R-12, R-13 e, R-24), Spec 002 (R-27), ADR-03 (§7), ADR-09 (frontend hosting), ADR-12 (§2.3), ADR-14 (§2.3, §2.11)
 - **Effort:** Medium. The gated isolation test (T-06) and the IL rule over the publication path (T-05) are delicate; `opusplan` is suggested for PR 1 Phase A.
 
@@ -176,17 +177,18 @@ Backend tests are integration tests through the API and PostgreSQL 17 as `goalfl
 | T-03 | R-08 to R-13, I-05 | Detail of a `Jugado` match with player goals, own goals both ways, unattributed goals and cards reported; of a `Jugado` with `tarjetasInformadas` false; of `Adjudicado` with and without `marcador`; of `Suspendido`; of `Programado` (version 0); of `Cancelado`: each body equals the expected one exactly; I-05 holds in every body with `marcador`; two players with the same name are ordered by code. | A fact is missing or extra, R-11 is not applied, the order is not ordinal, or I-05 fails. |
 | T-04 | R-14, R-17 | Same facts, five stored situations: **(a)** no row; **(b)** only a `Borrador` with the current fingerprint; **(c)** only a `PorVerificar` row of a stale fingerprint; **(d)** a `PorVerificar` row with the current fingerprint whose text the verifier rejects (inserted directly, as Spec 008 T-13 d); **(e)** a `PorVerificar` `Plantilla` row with the current fingerprint and an approved text. (a) to (d) give byte-identical bodies with `resumen` `null`; (e) gives `{"texto", "origen": "Plantilla"}`; a `Modelo` row approved gives `"origen": "Modelo"`. | A draft, a stale or a rejected text is published, or the null bodies differ in any byte. |
 | T-05 | R-16, R-15 | Architecture (IL, the method-body scanner of Spec 005 R-29): the detail use case and its endpoint, nested and compiler-generated types included, reference `SelectorDePublicacion.Seleccionar` and none of the forbidden types and members of R-16; the selection is asserted (exactly those types are evaluated); a canary in its own sub-namespace of `Fixtures` that filters rows by `Estado` makes the rule fail. Integration: the summary read of R-15 returns all three rows of a match with a `Borrador`, a stale row and a current row. | Publication logic is duplicated or pre-filtered outside the selector, the rule selects nothing, or the canary passes. |
-| T-06 | R-20, I-02, I-03, C-04 | Gated (Spec 006 C-24): a test-host decorator of `IAlmacenDeResumenes` holds the detail request **when its summary read starts** (so the facts read has returned; the decorator records the order). Match M is `Jugado` v1 with no summary. While held, a `PorVerificar` row with M's current fingerprint and the approved `Jugado` template text is inserted and committed in another transaction. **(a)** Real unit of work: after release, the held response has `resumen` `null`; a later request has the text. **(b)** Negative control: the same sequence in a test host whose unit of work opens `READ COMMITTED` for the consistent read: the held response has the text. The facts of (a) and (b) are identical, and the observed order of events (facts read → hold → insert committed → release → summary read) is asserted in both. | The detail reads under `READ COMMITTED` or in more than one transaction, or the test cannot show which interleaving happened. It does **not** claim that `READ COMMITTED` publishes an incoherent text (C-04). |
+| T-06 | R-20, I-02, I-03, C-04 | Gated (Spec 006 C-24): a test-host decorator of `IAlmacenDeResumenes` holds the detail request **when its summary read starts** (so the facts read has returned; the decorator records the order). Match M is `Jugado` v1 with no summary. While held, a `PorVerificar` row with M's current fingerprint and the approved `Jugado` template text is inserted and committed in another transaction. **(a)** Real unit of work: after release, the held response has `resumen` `null`; a later request has the text. **(b)** Negative control: the same sequence in a test host whose unit of work opens `READ COMMITTED` for the consistent read: the held response has the text. The facts of (a) and (b) are identical, and the observed order of events (facts read → hold → insert committed → release → summary read) is asserted in both. **(c)** Added in PR 1 Phase B, after mutant M3 (facts and summaries read in two transactions) survived (a) and (b), whose hold starts after the summary read has opened: the hold is placed immediately after `LeerPorClaveAsync` returns the facts, before the summary read starts. With the real unit of work the held response has `resumen` `null`; the negative control with `READ COMMITTED` has the text; the facts of both equal those of a later request. | (a) and (b): the summaries are read under `READ COMMITTED`. (c): the facts and the summaries are read in two transactions, or under `READ COMMITTED`. In all three: the test cannot show which interleaving happened. (a) and (b) alone do **not** detect two transactions (M3). None claims that `READ COMMITTED` publishes an incoherent text (C-04). |
 | T-07 | R-25, C-14 | Two leagues with the same tournament, phase and team codes and **identical** names and results (so identical fingerprints); league B stores an approved summary, league A none: A's detail has `resumen` `null`, B's has the text; each league's list and catalog show only its own rows; a code of the other league is `404`. | Isolation depends on the fingerprint, or a route leaks another league's rows. |
 | T-08 | R-21 | Counting database commands with a test-host interceptor: the catalog with 1 tournament and with 8 tournaments of 8 phases; the list with a 4-team phase and with a 20-team single round robin (190 matches, all played); the detail with 0 and with 20 goal rows, 10 card rows and 3 summary rows: each pair runs the same number of commands, and the numbers are recorded in the PR. The test asserts commands only; it asserts nothing about rows, memory, time or selector work (§4 Cost). | A query runs per tournament, match, row or summary (N+1). It does not fail when a constant query reads more rows. |
 | T-09 | R-18, R-19, R-27 | A host with the committed configuration (`IA:Habilitada` absent, no setting for these routes) starts with DI validation on and maps the three routes (`200` for existing data); the detail answers `200` with `resumen` `null` without rows and with the text when an approved row exists; during the requests, no row of any table is written (snapshot of row counts and `xmin` as Spec 005 T-05) and no HTTP call to the provider exists (no generator registered). | The detail needs IA on, writes, or reaches the provider. |
 | T-10 | R-24 | The three route templates are classified `publica` (with an unknown slug, as Spec 010 T-11 does); with small `Publica` limits, a client's request beyond its quota on the detail route gets `429` with `{"error": "limite_de_frecuencia"}` and `Retry-After`, and the counting double of the slug resolver records no call for it (Spec 010 T-15). | A new route escapes the limiter, has its own policy, or runs code when rejected. |
 | T-11 | R-26 | With a capturing logger provider, the three routes are called (including a published summary): the messages carry tenant, route, tournament code, phase order, counts and the published flag; no captured message or structured value contains a team name, a player name, the summary text, the fingerprint or an IP. Initial green expected for the negative part; a mutation that logs a name must turn it red. | A use case logs a name, the text or the fingerprint, or loses a field. |
 | T-12 | R-13, R-17, I-01 | Every body of T-01 to T-09 is scanned: no `Guid` pattern, no Admin `sub` used in the fixtures, no member named `version`, `motivoRectificacion`, `huella`, `estado` (inside `resumen`), `motivoBorrador`, `modelo`, `versionPrompt` or `llamadaId`. | Anything internal or administrative leaks. |
-| T-13 | R-03, R-08, R-23, R-31, C-25, C-26 | **(a)** Malformed values (`codigo` with `.`, 33 characters, empty segment; `orden` `0`, `-1`, `+1`, `1.0`, ` 1`, `x`, `99999999999`; `local` and `visitante` with a space or a `.`), each on an **existing** slug, answer `400` with **zero** database commands counted by a test-host command interceptor **from the start of the request** (so the slug resolution is counted too), and the counting double of the slug resolver records no call. **(b)** Unknown tournament, phase or match, the swapped key of a one-leg match, and codes differing only in case answer `404`. **(c)** `orden` `01` answers exactly like `1` (C-25). **(d)** A request with an invalid `Authorization` header gets the same `200` body as one without it, with the same number of database commands. | A malformed value reaches the slug resolver or the database, an alias of a code resolves, the comparison ignores case, or a public route reads credentials. |
+| T-13 | R-03, R-08, R-23, R-31, C-25, C-26 | **(a)** Malformed values (`codigo` with `.`, 33 characters; `orden` `0`, `-1`, `+1`, `1.0`, ` 1`, `x`, `99999999999`; `local` and `visitante` with a space or a `.`), each on an **existing** slug, answer `400` with **zero** database commands counted by a test-host command interceptor **from the start of the request** (so the slug resolution is counted too), and the counting double of the slug resolver records no call. An empty segment is not part of (a): routing does not match it, so the request never reaches these endpoints, and this Spec asserts no status for it. **(b)** Unknown tournament, phase or match, the swapped key of a one-leg match, and codes differing only in case answer `404`. **(c)** `orden` `01` answers exactly like `1` (C-25). **(d)** A request with an invalid `Authorization` header gets the same `200` body as one without it, with the same number of database commands. | A malformed value reaches the slug resolver or the database, an alias of a code resolves, the comparison ignores case, or a public route reads credentials. |
 | T-14 | R-28 to R-32 | Architecture: the production module graph and `TablaDeModulos` are unchanged; the new IA use case references only allowed namespaces; the exact sets of R-32 are unchanged (no new table, entity, migration or raw-SQL site). | A forbidden dependency appears, or an exact set grows. |
 | T-15 | R-22 | The fixtures of T-01 to T-03 inserted in reverse order give byte-identical bodies. | Any order depends on insertion order or on a hash. |
 | T-16 | I-04 | For every match of the T-02 fixture, the detail's `estado`, `marcador`, `oficial` and `motivo` equal its list row. | List and detail read different sources. |
+| T-28 | R-20, C-12 | Added in PR 1 (owner's decision 1, option a): an IL rule over the three public use cases (catalog, list and detail), including their async state machines, asserts that each opens the consistent read (`IniciarLecturaConsistenteAsync`) and never `IniciarAsync`. The selection is asserted (exactly those three types, and at least one nested or generated type is seen), with two canaries in their own `Fixtures` sub-namespace: one that opens the consistent read and also calls `IniciarAsync`, and one that only calls `IniciarAsync`. | A public read opens a `READ COMMITTED` transaction, or the rule stops seeing the three types or their state machines. |
 
 ### 6.2 Frontend (PR 2)
 
@@ -217,13 +219,13 @@ Backend tests are integration tests through the API and PostgreSQL 17 as `goalfl
 
 ## 8. Definition of done
 
-- [ ] All tests above pass and none was modified to make it pass.
-- [ ] Every requirement maps to at least one test or production check (§9).
-- [ ] No new warnings; no secrets in the diff; no new backend package; frontend dependencies as approved (C-17).
-- [ ] No migration; the exact sets of R-32 unchanged.
-- [ ] The approved amendments of §10.1 executed in the PR each one names, and no other existing document changed: Spec 007 R-33 note (PR 1); ADR-09 §2 and R-03, and `CLAUDE.md` stack (PR 2); Spec 009 unchanged.
-- [ ] PR descriptions (outside the repository) with the validation tables and real results, including the Phase B mutation audits.
-- [ ] Production checks of §8.2 recorded by the owner.
+- [x] All tests above pass and none was modified to make it pass.
+- [x] Every requirement maps to at least one test or production check (§9).
+- [x] No new warnings; no secrets in the diff; no new backend package from this Spec; frontend dependencies as approved (C-17). (PR #30 pinned a patched transitive package for an advisory, outside this Spec's code, §9.1.)
+- [x] No migration; the exact sets of R-32 unchanged.
+- [x] The approved amendments of §10.1 executed in the PR each one names, and no other existing document changed: Spec 007 R-33 note (PR 1); ADR-09 §2 and R-03, and `CLAUDE.md` stack (PR 2); Spec 009 unchanged.
+- [x] PR descriptions (outside the repository) with the validation tables and real results, including the Phase B mutation audits.
+- [x] Production checks of §8.2 recorded by the owner: steps 1 to 6; step 7 deferred by the owner (§8.2).
 
 ### 8.1 Delivery, evidence and audit
 
@@ -245,28 +247,49 @@ Backend tests are integration tests through the API and PostgreSQL 17 as `goalfl
 
 5. CORS: a request with the frontend's `Origin` gets `Access-Control-Allow-Origin` equal to it; another origin gets none; a `429` with the frontend's `Origin` carries `Access-Control-Expose-Headers` with `Retry-After`.
 6. Frontend: the `liga-humo` link shows its tournaments; the matches, the three tables and a detail render the smoke data; a browser refresh on a deep link (detail) returns the application (ADR-09 R-02). Calls, read in the browser's network panel with a fresh page (R-37): opening the league link → 1 (`torneos`); then entering a tournament from that page → 1 more (`partidos`), **2 cumulative**; a fresh page opened directly on a matches deep link → 2 in that navigation.
-7. Cleanup: every smoke row deleted in one transaction; all `goalflow` tables verified at 0 for that tenant, and the league removed.
+7. Cleanup: every smoke row deleted in one transaction; all `goalflow` tables verified at 0 for that tenant, and the league removed. **Deferred (owner, 2026-12-29):** `liga-humo` (invented data) is kept on purpose as demonstration data for the UI/UX phase. It is cleaned with the tested cleanup script before real leagues are loaded or the pilot opens.
 
 **Limits of this evidence (to be written as such):**
 
 - While IA is off, production proves only the **absence** path: every detail has `resumen` `null` (step 2). The **positive** publication path (a stored summary published through the selector, its byte-identical null cases, the absence of duplicated logic, the snapshot and the independence from `IA:Habilitada`) is proven **in CI only**, by T-04, T-05, T-06 and T-09 (with T-07 for isolation). No production step claims it.
 - `429` and the 30-second timeout are not provoked in the browser in production (covered by T-19, T-20 and step 5).
 
-## 9. Validation (filled in the closing commit)
+## 9. Validation (filled in the closing commit, 2026-12-29)
 
 | Requirement | Test | Result | Evidence |
 | --- | --- | --- | --- |
-| R-01, R-02 | T-01, T-12, T-15, §8.2 step 2 | | |
-| R-03 to R-07 | T-02, T-13, T-15, T-16, §8.2 step 2 | | |
-| R-08 to R-13 | T-03, T-12, T-13, T-15, T-16 | | |
-| R-14 to R-17 | T-04, T-05 | | |
-| R-18, R-19 | T-09 | | |
-| R-20 to R-22 | T-06, T-08, T-15 | | |
-| R-23 to R-27 | T-07, T-09, T-10, T-11, T-12, T-13 | | |
-| R-28 to R-32 | T-05, T-13, T-14 | | |
-| R-33 to R-48 | T-17 to T-25, §8.2 step 6 | | |
-| R-49 to R-52 | T-26, T-27, §8.2 steps 5 and 6 | | |
-| Spec 009 R-26, R-27 (D2) | §8.2 step 3 | | |
+| R-01, R-02 | T-01, T-12, T-15, §8.2 step 2 | Pass (PR #27) | Step 2 passed (2026-11-21) |
+| R-03 to R-07 | T-02, T-13, T-15, T-16, §8.2 step 2 | Pass (PR #27) | Step 2 passed (2026-11-21) |
+| R-08 to R-13 | T-03, T-12, T-13, T-15, T-16 | Pass (PR #27) | Step 2 also read the details in production: `resumen` `null` (IA off) |
+| R-14 to R-17 | T-04, T-05 | Pass (PR #27) | CI only |
+| R-18, R-19 | T-09 | Pass (PR #27) | CI only |
+| R-20 to R-22 | T-06 (a, b, c), T-08, T-15, T-28 | Pass (PR #27) | Phase B of PR 1: M3 survived (a) and (b) and was killed by T-06 (c) |
+| R-23 to R-27 | T-07, T-09, T-10, T-11, T-12, T-13 | Pass (PR #27) | CI only |
+| R-28 to R-32 | T-05, T-13, T-14 | Pass (PR #27) | No migration |
+| R-33 to R-48 | T-17 to T-25, §8.2 step 6 | Pass (PR #29) | Phase B of PR 2: 16 mutations (MB01 to MB16), all killed. Step 6 passed (2026-12-29), with the limit recorded in §9.1 |
+| R-49 to R-52 | T-26, T-27, §8.2 steps 5 and 6 | Pass (PR #29) | T-27: in the merge run `deploy-frontend` started at 05:02:48 UTC, after `build-test` (05:02:45) and `frontend` (05:00:50). Step 5 passed (2026-12-29) |
+| Spec 009 R-26, R-27 (D2) | §8.2 step 3 | Pass | Step 3 passed (2026-11-21), positive controls included |
+
+
+### 9.1 Production record
+
+No address, credential or email is recorded here; the scripts, their tests and the raw evidence live outside the repository.
+
+- **Steps 1 to 4 (2026-11-21, `b8189b0`).** All passed with the frozen bodies. The deviations from the letter of steps 1 and 2 (DH-1 to DH-4) were approved by the owner before the run; none changed a requirement or an expected value of this Spec or of Spec 009.
+- **Latency (seconds, nearest rank, 30 sequential requests per route, client network included):**
+
+| Run | Route | p50 | p95 | max (round) |
+| --- | --- | ---: | ---: | ---: |
+| Official (mobile hotspot) | catalog | 0.396 | 0.622 | 21.039 (1) |
+| | list | 0.429 | 0.593 | 1.004 (1) |
+| | detail | 0.533 | 0.765 | 2.002 (1) |
+| Complementary (wired, after a `/health`) | catalog | 0.191 | 0.250 | 2.085 (1) |
+| | list | 0.205 | 0.553 | 0.800 (1) |
+| | detail | 0.246 | 0.660 | 2.059 (1) |
+
+- **Steps 5 and 6 (2026-12-29, `ef0b1c4`).** Step 5: the frontend origin gets its own `Access-Control-Allow-Origin` and another origin gets none (both `200`); the 121st public read of one client in the window got `429` with that origin, `Access-Control-Expose-Headers: Retry-After`, `Retry-After: 60` and the body `{"error":"limite_de_frecuencia"}`. Step 6: the tournaments, the matches, the three tables, a detail, a refresh on a deep link and the pending configuration of `HUMO-T2` (`409`) render as expected, with no CORS error. The call counts of the league journey (1, then 2 cumulative) were read in the network panel; the 2 calls of a cold deep link were not isolated there and rest on T-18 over the deployed build, which is the artifact that passed the tests (`deploy-frontend` deploys the `dist` of the `frontend` job).
+- **Incidents (none changed a result):** the first verification of step 2 failed on the client's DNS before any request reached the API, and a new run passed; the Windows harness of the scripts was replaced by a corrected version (a file-sharing lock on Windows); the 21.039 s maximum is in the first round of its run, compatible with an idle spin-down of the hosting plan but not demonstrated; a high-severity advisory of `Microsoft.Bcl.Cryptography` 10.0.2 published on 2026-12-10 (GHSA-jhxf-6qff-p2jg, transitive through `Microsoft.AspNetCore.Authentication.JwtBearer`) made `dotnet restore` fail with NuGet audit as error, so no push to `main` could deploy until PR #30 pinned 10.0.16; the audit settings were not relaxed.
+- **Observations (not blocking):** O-1, mutations MB01, MB05, MB06 and MB08 are killed by a single test each (MB05 and MB16 also by lint in CI); O-2, MB01 fails on the missing retry button, before the assertion that counts calls; O-3, a failed "Actualizar" hides the data already loaded, a UX decision left to the UI/UX phase; O-4, one commit of PR #29 had lint red and the next one fixed it; O-5, the API does not send `Vary: Origin` with a single allowed origin (§10).
 
 ## 10. Risks and open items
 
@@ -276,11 +299,14 @@ Backend tests are integration tests through the API and PostgreSQL 17 as `goalfl
 - **Isolation cost:** `REPEATABLE READ` on every public read (C-12) has a cost that is observed in production (§8.2 step 4), not assumed.
 - **Coupling:** the public facts reuse `DatosDePartidoParaResumen`, the input contract of A-01. A future change to that contract changes the public body; T-03 will detect it.
 - **Code renames:** links break if a league changes a team or tournament code (C-07).
+- **Demonstration data in production:** `liga-humo` is kept on purpose (§8.2 step 7); it is cleaned before real leagues or the pilot.
+- **`Vary: Origin` (O-5):** with one allowed origin the API sends no `Vary: Origin`. It is low risk while a single origin is allowed (unverified whether ASP.NET Core omits the header by design in that case); it must be revisited if a second origin or a cache in front of the API is added.
+- **Dependency advisories:** a new advisory can turn CI red with no code change (PR #30); NuGet audit stays an error on purpose, and transitive pins carry a comment saying when to remove them.
 - **Shared addresses:** R-37 keeps a cold tournament view at 2 calls cumulative and a tournament entered from a loaded league at 1; heavy tab use behind one CGNAT address can still reach `429` (Spec 010 C-10).
 
-### 10.1 Conflicts with documents in force and approved amendments (not executed in this draft)
+### 10.1 Conflicts with documents in force and approved amendments (executed)
 
-Decided by the owner in the v1 review (2026-11-20). Each amendment is executed in the PR named here, together with the code it describes; this draft changes no existing document.
+Decided by the owner in the v1 review (2026-11-20). Each amendment was executed in the PR named here, together with the code it describes: K-4 in PR #27 (commit `efb9719`), K-1 and K-3 in PR #29; K-2 needed no change.
 
 | # | Document | Conflict | Decision | Executed in |
 | --- | --- | --- | --- | --- |

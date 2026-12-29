@@ -214,7 +214,7 @@ Evidence lives in the PR descriptions (#24 and #25) and, for production, in the 
 | R-08 | T-10, T-17 (e) | Pass (PR #25) | MG, MH and MF (Phase B.2) killed |
 | R-09 | T-11 | Pass (PR #25) | ML killed |
 | R-10, R-17 | T-16 | Pass (PR #25): X 10 accepted and 40 rejected, C1 to C9 90 accepted, C10 `429` | MA killed. Production: 120 accepted and 10 with `429` from network A |
-| R-11 | T-12 | Pass (PR #25); the defaults stay 120/600 and 60/120 | MN killed. No `LimiteDeFrecuencia__*` variable in Render |
+| R-11 | T-12 | Pass (PR #25); T-12 made deterministic in PR #28 (C-22): pull-request run #79 and `main` run #80 green, 1078 tests passed; the defaults stay 120/600 and 60/120 | MN killed. No `LimiteDeFrecuencia__*` variable in Render. Spec 011 §8.2 step 5 (2026-12-29): the 121st public read of one client in the window got `429` with `Retry-After: 60` |
 | R-12 | T-13 (a, b) | Pass (PR #25) | MD killed; ME killed in Phase B.2. Production: `/health` `200` while network A was rejected |
 | R-13, R-14 | T-14 | Pass (PR #25) | MB, MC and MK killed. Production: `429` with `Retry-After` |
 | R-15 | T-15 | Pass (PR #25), both cases | — |
