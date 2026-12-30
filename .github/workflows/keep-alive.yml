@@ -1,11 +1,11 @@
 name: keep-alive
 
-# Keeps the free Supabase project from pausing for inactivity (ADR-05 2.8).
-# Database only: it does not call the API.
+# Keeps the free Supabase project from pausing for inactivity (ADR-05 2.8, R-07).
+# Reads a table of schema goalflow every 6 hours. Database only: it does not call the API.
 
 on:
   schedule:
-    - cron: "17 11 */3 * *"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -31,4 +31,4 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq postgresql-client
           fi
-          psql "$KEEPALIVE_DATABASE_URL" -c "select 1" > /dev/null
+          psql "$KEEPALIVE_DATABASE_URL" -X -q -c "select count(*) from goalflow.ligas" > /dev/null
