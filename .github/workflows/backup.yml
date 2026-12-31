@@ -1,0 +1,61 @@
+name: backup
+
+# Daily encrypted backup of schema goalflow, with a restore check and a
+# read-only check of goalflow_backup on every run (ADR-05 §2.9, R-08 to R-10, R-19 to R-24).
+
+on:
+  schedule:
+    - cron: "41 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      restore-db:
+        image: postgres:17
+        env:
+          # Throwaway database for the restore check only; not a secret.
+          POSTGRES_PASSWORD: restore-check
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the PostgreSQL 17 client and age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common age
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-17
+
+      - name: Back up, check and encrypt
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+          RESTORE_DATABASE_URL: postgresql://postgres:restore-check@localhost:5432/postgres?sslmode=disable
+          BACKUP_OUT: ${{ runner.temp }}/backup-out
+          PG_BIN: /usr/lib/postgresql/17/bin
+          PGSSLROOTCERT: ${{ github.workspace }}/certs/supabase-prod-ca-2021.crt
+        run: bash .github/scripts/backup.sh
+
+      - name: Upload the encrypted backup
+        uses: actions/upload-artifact@v7
+        with:
+          name: goalflow-backup-${{ github.run_id }}
+          path: ${{ runner.temp }}/backup-out/*.age
+          retention-days: 14
+          if-no-files-found: error

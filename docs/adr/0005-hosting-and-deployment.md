@@ -1,6 +1,6 @@
 # ADR-05: Backend hosting, database connectivity and operations
 
-- **Status:** Accepted; §2.4 (forwarded headers), R-14, R-15, C-07 and §10 amended on 2026-11-18 by Spec 010 (client IP source and rate limiting)
+- **Status:** Accepted; §2.4 (forwarded headers), R-14, R-15, C-07 and §10 amended on 2026-11-18 by Spec 010 (client IP source and rate limiting); §1 fact 16, §2.8, §2.9, R-07, R-22 to R-24, §5, §8, C-12 and C-13 amended on 2026-12-29 (keep-alive frequency after the December pause; restore check and read-only check in every backup run)
 - **Date:** 2026-10-28
 - **Related:** ADR-03 (modular monolith), ADR-07 (.NET 10 LTS), ADR-09 (frontend hosting), ADR-02 (post-save pipeline, pending), ADR-14 (multi-tenancy)
 
@@ -25,6 +25,7 @@ Facts that shape the decision (checked against provider documentation on 2026-10
 13. The repository is public: anyone signed in to GitHub can download workflow artifacts, and scheduled workflows are disabled automatically after 60 days without repository activity.
 14. When a deploy is triggered while another is in progress, Render's workspace-level overlapping deploy policy decides: **Override** (default) cancels the in-progress deploy; **Wait** lets it finish and then runs only the most recently triggered deploy.
 15. `pg_dump` sets `row_security = off` by default: if the dumping role cannot bypass row-level security on a table, the dump fails with an error instead of exporting only the visible rows. `--enable-row-security` changes this to a partial export. Supabase's own guidance for backups is a dedicated login role with `BYPASSRLS` and read-only defaults, connecting through the shared pooler as `<role>.<project-ref>`.
+16. Supabase pauses a Free project that receives too little user database activity over a week; the threshold is not published. In December 2026 the project was paused although the keep-alive had run `select 1` every 3 days: the keep-alive failed from 2026-12-02, and the owner resumed the project on 2026-12-21.
 
 ## 2. Decision
 
@@ -108,7 +109,8 @@ There are three hops, each with its own rule:
 
 ### 2.8 Keep-alive
 
-- **Scope: the Supabase database only.** A scheduled GitHub Actions workflow runs `select 1` as `goalflow_app` **every 3 days**, through the session pooler with TLS, so the free project never reaches a week of inactivity, including weeks without matches.
+- **Scope: the Supabase database only.** A scheduled GitHub Actions workflow reads a table of schema `goalflow` (`select count(*) from goalflow.ligas`) as `goalflow_app` **every 6 hours**, through the session pooler with TLS. *(Amended on 2026-12-29: it ran `select 1` every 3 days until then, and the project still paused, fact 16.)* The daily backup (§2.9) also reads every table.
+- Because the activity threshold is not published, this lowers the risk of a pause but does not remove it (§5).
 - It does not call the API and does not keep Render awake. The API on Render is not kept awake artificially during development.
 - It does not exercise Supabase Auth or any other Supabase service.
 
@@ -118,6 +120,8 @@ There are three hops, each with its own rule:
 - `pg_dump` runs **without** `--enable-row-security`, on purpose: if anything ever prevents reading all rows, the dump fails loudly instead of producing a partial backup that looks valid.
 - The dump is **encrypted before it leaves the runner** with `age`, using a public key stored as a repository variable. The private key never touches GitHub; it is kept only by the project owner.
 - The encrypted dump is uploaded as a workflow artifact with **14-day retention**. An unencrypted dump is never uploaded or logged.
+- **Restore check in every run (added on 2026-12-29):** the plain dump exists only on the runner's disk during the job. Before it is encrypted, the job restores it into an ephemeral PostgreSQL 17 service container, which must finish with zero errors. The job then compares the row count of every table of schema `goalflow` in the restore with the count read from production in the same snapshot as the dump (C-12), and fails on any difference. The log shows only the result and the names of tables that differ, never counts or data. The plain dump is deleted before the job ends.
+- **Read-only check in every run (added on 2026-12-29):** as `goalflow_backup`, inside a `BEGIN READ WRITE` transaction that is always rolled back, an `INSERT` into a table of `goalflow` and a `CREATE TABLE` in `goalflow` must both fail with `permission denied` (SQLSTATE `42501`). Otherwise the run fails. This checks R-21 by grants, because `default_transaction_read_only` is a default that a session can change, not a barrier.
 - **Weekly restore test:** the owner downloads the latest backup, decrypts it, restores it into a local PostgreSQL container and checks row counts of core tables against production. The test also checks the **date of the latest backup**: if it is older than one day, the scheduled workflows have stopped (see §5) and are re-enabled. The result is recorded outside the repository.
 
 ## 3. Requirements (EARS)
@@ -128,7 +132,7 @@ There are three hops, each with its own rule:
 - **R-04** When `GET /health` is requested, the API shall respond `200 OK` without accessing the database.
 - **R-05** When a commit reaches `main` and `build-test` passes, CI shall call the Render deploy hook with that commit's SHA as `ref`.
 - **R-06** If `build-test` fails, CI shall not trigger a deploy.
-- **R-07** The keep-alive workflow shall query the database at least every 3 days.
+- **R-07** The keep-alive workflow shall read a table of schema `goalflow` at least every 6 hours. *(Amended on 2026-12-29; previously "query the database at least every 3 days".)*
 - **R-08** The backup workflow shall produce a daily dump encrypted with `age` before upload.
 - **R-09** The backup workflow shall not upload, print or cache an unencrypted dump.
 - **R-10** Encrypted backup artifacts shall be retained for 14 days.
@@ -143,6 +147,9 @@ There are three hops, each with its own rule:
 - **R-19** The backup workflow shall export every row of schema `goalflow`, including tables with row-level security enabled.
 - **R-20** If `pg_dump` cannot read every row, the backup workflow shall fail rather than upload a partial dump.
 - **R-21** `goalflow_backup` shall not be able to insert, update or delete data, or create, alter or drop objects.
+- **R-22** Each backup run shall restore its dump into an ephemeral PostgreSQL 17 database with zero errors and compare the row count of every table of schema `goalflow` with production in the same snapshot. If the restore fails or a count differs, the run shall fail and upload nothing. *(Added on 2026-12-29.)*
+- **R-23** Each backup run shall check R-21: an `INSERT` and a `CREATE TABLE` as `goalflow_backup`, inside a rolled-back read-write transaction, fail with SQLSTATE `42501`; otherwise the run shall fail. *(Added on 2026-12-29.)*
+- **R-24** The logs of the keep-alive and backup workflows shall contain no row data, no row counts and no connection string. *(Added on 2026-12-29.)*
 
 ## 4. Consequences
 
@@ -167,6 +174,7 @@ There are three hops, each with its own rule:
 
 - **Scheduled workflows stop after 60 days without repository activity.** Keep-alive and backups would stop silently, and the database could pause a week later. Detection: the weekly restore test checks the latest backup date. Fix: re-enable the workflows in the Actions tab.
 - **A paused free database** (for example if the keep-alive stopped) needs a manual restart from the Supabase dashboard.
+- **The pause threshold is not published (fact 16).** Even with reads every 6 hours and a daily backup, Supabase can still pause the project. Detection: the keep-alive and backup runs fail, and Supabase sends a warning e-mail before pausing. Fix: resume the project from the dashboard. A paid plan removes the risk.
 - **Custom roles through the shared pooler:** community reports describe authentication failures for custom roles through Supavisor on some projects. The first deployment verifies `goalflow_app` end to end before anything depends on it (C-08).
 
 ## 6. Alternatives considered
@@ -194,6 +202,8 @@ There are three hops, each with its own rule:
 - **C-08** *What if `goalflow_app` cannot authenticate through the shared pooler?* The deployment stops and the problem is diagnosed. Falling back to `postgres` is not automatic: it requires an explicit, dated decision by the owner recorded in this ADR. **Resolved on 2026-10-29:** `goalflow_app` authenticated through the shared pooler (session mode) both from a local `psql` and from the keep-alive workflow on GitHub Actions; no fallback was needed.
 - **C-09** *Does disabling the Data API affect Supabase Auth?* Auth is a separate service; this is verified when Admin login is implemented (multi-tenancy and auth work). **Resolved on 2026-11-02: no.** With the Data API disabled, Supabase Auth answered with the publishable key in both directions: `POST /auth/v1/signup` returned 200 while sign-up was enabled and 422 `signup_disabled` after it was disabled (Spec 003 R-15), and `POST /auth/v1/token?grant_type=password` issued an ES256 access token for a test Admin. That token was accepted by the API's release image against the production database (Spec 003 R-14: 401 without token, 200 with membership, 403 for another league, 403 after the membership was revoked).
 - **C-10** *Are Supabase Auth users (schema `auth`) covered by the backup?* No: the dump covers schema `goalflow` only. Losing the project would lose user accounts and the link between users and their data (for example prediction-game entries). The backup strategy for identities is decided before fan login is implemented.
+- **C-12** *How are the production counts of R-22 taken in the same snapshot as the dump?* A `psql` session as `goalflow_backup` opens a `REPEATABLE READ` transaction, exports its snapshot with `pg_export_snapshot()`, and keeps the transaction open while `pg_dump --snapshot=<id>` runs. The counts are read in that same transaction. The session pooler in session mode keeps one server connection per client, which this requires. If the pooler refuses the exported snapshot, the run fails, and the fallback is decided in the chat. Counts read after the dump are **not** an acceptable fallback, because a concurrent save would turn the check red without a real fault. Decided on 2026-12-29.
+- **C-13** *Why every 6 hours and a table read for the keep-alive?* Supabase's documentation talks about sufficient user database activity over a week, without a number, and a `select 1` every 3 days was not enough (fact 16). Four reads of a real table a day, plus the daily backup, is a cheap margin. It is not a guarantee (§5). Decided on 2026-12-29.
 - **C-11** *Is there a conflict between least privilege and backups once RLS exists?* Yes, and it is resolved by giving `goalflow_backup` `BYPASSRLS` while keeping it read-only by grants (§2.3). The conflict is latent today (no RLS on `goalflow` tables yet) but is fixed now so that enabling RLS in the multi-tenancy work cannot silently break backups. If Supabase ever refuses `BYPASSRLS` for a custom role, the fallback is decided then; `--enable-row-security` is not an acceptable fallback.
 
 ## 8. Implementation notes for the first deployment
@@ -202,7 +212,7 @@ There are three hops, each with its own rule:
 - Create schema `goalflow` and the two roles with the versioned script, then disable the Data API in the Supabase dashboard (API settings).
 - Verify R-16 with a negative test: `goalflow_app` attempting `CREATE TABLE` must fail.
 - Verify R-18 with a negative test: a request to the REST endpoint with the anonymous key must not return data.
-- Verify R-21 with a negative test: `goalflow_backup` attempting `INSERT` must fail.
+- Verify R-21 with a negative test: `goalflow_backup` attempting `INSERT` must fail. *(Since 2026-12-29, every backup run does this, R-23.)*
 - Canary for R-19/R-20 (once any table has RLS enabled): temporarily remove `BYPASSRLS` from `goalflow_backup` on a test run and confirm the backup workflow fails; restore the attribute afterwards.
 
 ## 9. Measurements (first deployment)
@@ -229,4 +239,4 @@ Notes:
 | R-16 | As `goalflow_app`: `create table goalflow.t` and `create table public.t` | Both `permission denied for schema` |
 | R-18 | `GET /rest/v1/partidos` with the publishable key: Data API off → on (canary) → off | 503 `PGRST002` → 404 `PGRST205` → 503 `PGRST002` |
 | R-15 (Render) | Spec 010 §8.2 step A (2026-11-17): requests with forged `X-Forwarded-For` and `X-Real-IP` from two networks; a forged `CF-Connecting-IP` | `CF-Connecting-IP` equal to the client in every accepted request; forged values never in it; forged `CF-Connecting-IP` rejected with `403` upstream. Step B (reported by the owner on 2026-11-19): from network A, 120 accepted and 10 with `429`; forged `X-Forwarded-For` and `X-Real-IP` → `429`; forged `CF-Connecting-IP` → `403`; network B `200` while A was rejected (Spec 010 §9) |
-| R-21 | `goalflow_backup` attempting `INSERT` | Pending: verified when the backup workflow is built |
+| R-21 | `goalflow_backup` attempting `INSERT` | Pending: verified by the first run of the backup workflow (R-23) |

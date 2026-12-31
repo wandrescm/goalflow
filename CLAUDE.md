@@ -7,6 +7,7 @@ SaaS multi-tenant para gestión de torneos de fútbol de barrio. Este archivo so
 Cada tarea llega como un **handoff** con: contexto y stack, criterios de aceptación, restricciones, tests que debe pasar, archivos que no debes tocar y definición de terminado. El flujo es Spec → Test-First → implementación → auditoría externa.
 
 - Si al handoff le falta algo o la Spec tiene lagunas, **pregunta antes de escribir código**.
+- **Utilidad operativa:** cada prueba, documento o paso que agregues debe servir para implementar, asegurar, desplegar u operar GoalFlow; no agregues nada solo por su valor didáctico.
 - Escribe o ajusta primero los tests que pide la Spec; luego la implementación mínima que los hace pasar.
 - **Nunca modifiques ni borres un test para que pase.** Si un test parece incorrecto, detente y explica por qué.
 - No agregues funciones fuera de la Spec ni refactorices código ajeno a la tarea.
@@ -47,14 +48,14 @@ Estructura (ADR-03, en `docs/adr/`):
 - **El tenant vive en una transacción:** toda lectura o escritura sobre tablas con tenant corre dentro de una transacción que fija `app.tenant_id` con `set_config(…, true)`. Prohibido fijarlo a nivel de sesión. Sin tenant, `ITenantContext` lanza una excepción y la base devuelve cero filas.
 - **Transacción explícita siempre:** toda unidad de trabajo sobre tablas con tenant o sobre `admins_liga` abre su transacción por el puerto de Application. Solo dos excepciones, ambas lecturas de `ligas` sin transacción ni contexto (ADR-14 §2.3): el resolutor de slug y la fuente de tenants del ciclo post-guardado, que lee solo los identificadores (ADR-02). Una tercera exige enmendar el ADR-14. Un `SaveChanges` sin transacción activa lanza una excepción: EF Core no abre transacción para una sola sentencia y el interceptor no correría.
 - **Prohibido `IgnoreQueryFilters`.** No hay endpoints de SuperAdmin.
-- **SQL crudo solo en la lista permitida (ADR-14 C-10):** migraciones (políticas y `revoke`), el `set_config` del interceptor de transacciones y las pruebas de aislamiento contra la base desechable de pruebas. Cualquier otro SQL crudo se devuelve al chat de arquitectura.
+- **SQL crudo solo en la lista permitida (ADR-14 C-10):** migraciones (políticas y `revoke`), el `set_config` del interceptor de transacciones y las pruebas de aislamiento contra la base desechable de pruebas. Cualquier otro SQL crudo se devuelve al chat de arquitectura. Los workflows de operación (keep-alive y respaldo, en `.github/`) no son código de la aplicación: su SQL es de solo lectura y lo rige el ADR-05.
 - **Tablas globales:** `ligas` y `admins_liga` son de solo lectura para `goalflow_app`; nadie las modifica desde la API.
 - **Pruebas de aislamiento:** contra PostgreSQL 17 real, conectadas como `goalflow_app`. Un superusuario o el dueño de la tabla se saltan RLS, así que una prueba conectada así no demuestra nada.
 - **Datos de prueba inventados** (`liga-a`, `liga-b`); nunca nombres reales de ligas, equipos o personas.
 - **Derivar, no acumular:** posiciones, goleadores, valla y puntos de pollas se calculan desde los partidos guardados y se recalculan de forma **idempotente**; guardar dos veces o corregir un partido no duplica nada.
 - **Fechas:** guardar siempre en UTC; mostrar en `America/Bogota`. El cierre de pronósticos lo decide el reloj del servidor.
 - **Resultados:** solo el Admin de la liga los guarda.
-- **Jugadores:** solo mayores de 18; el documento de identidad se cifra por columna y nunca se expone en respuestas públicas ni en logs.
+- **Jugadores (ADR-13):** pueden ser menores de edad y no tienen cuenta. De cada jugador solo se guardan su código, su nombre visible y, cuando exista, el dorsal por inscripción. Nunca se guardan documento, fecha de nacimiento, edad, contacto ni fotos sin un ADR que lo autorice. Los nombres nunca van a los logs, y la IA no se enciende para una liga con menores sin una decisión registrada en un ADR.
 - **Magic link del Capitán:** token aleatorio criptográfico de al menos 256 bits, se guarda solo su hash, con caducidad y un solo uso; una edición posterior responde 403.
 - **Dinero:** la plataforma no cobra ni paga nada; los premios en dinero están detrás de una bandera apagada.
 - **Base de datos:** la API se conecta como `goalflow_app` por el pooler de Supabase en modo sesión, nunca como `postgres`. Las tablas viven en el schema `goalflow`, las crea `postgres` y `goalflow_app` nunca es dueño de una tabla. La Data API de Supabase está desactivada (ADR-05).
